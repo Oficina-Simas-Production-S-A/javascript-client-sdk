@@ -18,6 +18,26 @@ export class ChannelUnreadCollection extends ClassCollection<
   #retry: number | undefined;
 
   /**
+   * Channels whose local read marker the server may not know yet, and until
+   * when (ms since epoch) to keep it through a sync.
+   */
+  #held = new Map<string, number>();
+
+  /**
+   * Keep the local read marker of a channel through syncs until `until`.
+   *
+   * A read is shown at once but reaches the server later: the request waits
+   * out the rate limiter (1.5 to 4 s), then goes API → RabbitMQ → crond →
+   * database. A sync in that window, which every reconnect runs, used to bring
+   * back the old marker and the message read again as unread.
+   * @param channelId Channel id
+   * @param until Time in ms since epoch; `Infinity` while the request is out
+   */
+  holdLocal(channelId: string, until: number): void {
+    this.#held.set(channelId, until);
+  }
+
+  /**
    * Load unread information from server
    *
    * What comes back replaces whatever is held locally. It has to overwrite,
@@ -26,25 +46,38 @@ export class ChannelUnreadCollection extends ClassCollection<
    * through {@link for}, which registers an entry with no `last_id` at all.
    * Handing those entries back untouched would throw away every read marker
    * the server just sent, and the whole account would read as unread.
+   *
+   * The exception is a channel read here whose acknowledgement may still be
+   * on its way ({@link holdLocal}): the local marker is newer than the answer.
    */
   async sync(): Promise<void> {
     clearTimeout(this.#retry);
+    const startedAt = Date.now();
     const unreads = await this.client.api.get("/sync/unreads");
+
+    // Held when the request left: the answer may predate that read.
+    const held = (id: string) => (this.#held.get(id) ?? -Infinity) > startedAt;
 
     batch(() => {
       const fromServer = new Set<string>();
 
       for (const unread of unreads) {
         fromServer.add(unread._id.channel);
+        if (held(unread._id.channel)) continue;
         this.overwrite(unread);
       }
 
       // A channel the server holds no record for has never been read, so any
       // marker sitting here is stale and has to go.
       for (const id of [...this.keys()]) {
-        if (!fromServer.has(id)) this.delete(id);
+        if (!fromServer.has(id) && !held(id)) this.delete(id);
       }
     });
+
+    const now = Date.now();
+    for (const [id, until] of this.#held) {
+      if (until <= now) this.#held.delete(id);
+    }
   }
 
   /**

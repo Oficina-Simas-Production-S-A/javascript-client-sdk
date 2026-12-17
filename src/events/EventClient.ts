@@ -58,7 +58,10 @@ export interface EventClientOptions {
 
   /**
    * Maximum time in seconds between init and first message
-   * @default 10
+   *
+   * Longer than the ~21 s a browser on Windows takes to give up on an address
+   * that never answers and try the next one.
+   * @default 25
    */
   connectTimeout: number;
 }
@@ -90,9 +93,22 @@ export class EventClient<
   #setStateSetter: Setter<ConnectionState>;
 
   #socket: WebSocket | undefined;
-  #heartbeatIntervalReference: number | undefined;
+
+  /**
+   * Tears down the current connection's timers and handlers.
+   *
+   * Timers belong to a single connection. They used to be fields of the
+   * client, shared by every attempt: a socket closed from the other end left
+   * its heartbeat running forever, pinging whatever socket came next, and two
+   * pings in flight overwrote each other's pong timeout, so the orphaned one
+   * dropped a healthy connection 10 s later. Seen in Dec 2026 as clients
+   * reconnecting every 30 s (every ~2 min with a throttled window, where
+   * Chromium lines every timer up on the same minute).
+   */
+  #teardown: (() => void) | undefined;
+
+  /** Pong timeout of the current connection, cleared by a Pong */
   #pongTimeoutReference: number | undefined;
-  #connectTimeoutReference: number | undefined;
 
   #lastError: // eslint-disable-next-line @typescript-eslint/no-explicit-any
   { type: "socket"; data: any } | { type: "revolt"; data: Error } | undefined;
@@ -116,7 +132,7 @@ export class EventClient<
     this.options = {
       heartbeatInterval: 30,
       pongTimeout: 10,
-      connectTimeout: 10,
+      connectTimeout: 25,
       debug: false,
       ...options,
     };
@@ -151,11 +167,6 @@ export class EventClient<
     this.#lastError = undefined;
     this.setState(ConnectionState.Connecting);
 
-    this.#connectTimeoutReference = setTimeout(
-      () => this.disconnect(),
-      this.options.pongTimeout * 1e3,
-    ) as never;
-
     const url = new URL(uri);
     url.searchParams.set("version", this.#protocolVersion.toString());
     url.searchParams.set("format", this.#transportFormat);
@@ -175,25 +186,54 @@ export class EventClient<
     // url.searchParams.append("ready", "unreads or something");
     // url.searchParams.append("ready", "policy_changes");
 
-    this.#socket = new WebSocket(url);
+    const socket = new WebSocket(url);
+    this.#socket = socket;
 
-    this.#socket.onopen = () => {
-      this.#heartbeatIntervalReference = setInterval(() => {
+    // Everything below belongs to this socket alone, and every handler checks
+    // that it is still the current one: a late event from an older socket
+    // must never touch the connection that replaced it.
+    let heartbeat: number | undefined;
+    const connectTimeout = setTimeout(
+      () => this.#drop(socket),
+      this.options.connectTimeout * 1e3,
+    ) as never as number;
+
+    this.#teardown = () => {
+      clearTimeout(connectTimeout);
+      clearInterval(heartbeat);
+      clearTimeout(this.#pongTimeoutReference);
+      this.#pongTimeoutReference = undefined;
+      socket.onopen = null;
+      socket.onerror = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+    };
+
+    socket.onopen = () => {
+      if (this.#socket !== socket) return;
+
+      heartbeat = setInterval(() => {
+        if (this.#socket !== socket) return;
+        // Still waiting on the previous Pong: its timeout decides.
+        if (this.#pongTimeoutReference !== undefined) return;
+
         this.send({ type: "Ping", data: +new Date() });
         this.#pongTimeoutReference = setTimeout(
-          () => this.disconnect(),
+          () => this.#drop(socket),
           this.options.pongTimeout * 1e3,
         ) as never;
       }, this.options.heartbeatInterval * 1e3) as never;
     };
 
-    this.#socket.onerror = (error) => {
+    socket.onerror = (error) => {
+      if (this.#socket !== socket) return;
       this.#lastError = { type: "socket", data: error };
       this.emit("error", error as never);
     };
 
-    this.#socket.onmessage = (event) => {
-      clearInterval(this.#connectTimeoutReference);
+    socket.onmessage = (event) => {
+      if (this.#socket !== socket) return;
+      clearTimeout(connectTimeout);
 
       if (this.#transportFormat === "json") {
         if (typeof event.data === "string") {
@@ -202,27 +242,42 @@ export class EventClient<
       }
     };
 
-    let closed = false;
-    this.#socket.onclose = () => {
-      if (closed) return;
-      closed = true;
-      this.#socket = undefined;
-      this.setState(ConnectionState.Disconnected);
-      this.disconnect();
-    };
+    socket.onclose = () => this.#drop(socket);
+  }
+
+  /**
+   * End a connection that died (closed by the other side, or silent past a
+   * timeout) and report it as Disconnected right away.
+   *
+   * It does not wait for the close handshake: on a dead network that takes
+   * as long as the browser cares to wait, and the app would sit on a connection
+   * that is gone instead of reconnecting.
+   * @param socket Socket the caller belongs to; ignored unless it is current
+   */
+  #drop(socket: WebSocket): void {
+    if (this.#socket !== socket) return;
+    this.#teardown?.();
+    this.#teardown = undefined;
+    this.#socket = undefined;
+    socket.close();
+    this.setState(ConnectionState.Disconnected);
   }
 
   /**
    * Disconnect the websocket client.
+   *
+   * Meant for the app (logout, replacing the client, reconnecting), so it does
+   * not emit a Disconnected event that would schedule a reconnect; the state
+   * accessor still reads Disconnected.
    */
   disconnect(): void {
-    if (!this.#socket) return;
-    clearInterval(this.#heartbeatIntervalReference);
-    clearInterval(this.#connectTimeoutReference);
-    clearInterval(this.#pongTimeoutReference);
     const socket = this.#socket;
+    if (!socket) return;
+    this.#teardown?.();
+    this.#teardown = undefined;
     this.#socket = undefined;
     socket.close();
+    this.#setStateSetter(ConnectionState.Disconnected);
   }
 
   /**
@@ -250,6 +305,7 @@ export class EventClient<
         return;
       case "Pong":
         clearTimeout(this.#pongTimeoutReference);
+        this.#pongTimeoutReference = undefined;
         this.#setPing(+new Date() - event.data);
         if (this.options.debug) console.debug(`[ping] ${this.ping()}ms`);
         return;
@@ -259,7 +315,9 @@ export class EventClient<
           data: event.data,
         };
         this.emit("error", event.data);
-        this.disconnect();
+        // Reported as Disconnected, with lastError set, so the app can tell
+        // a dead session (log out) from anything else (reconnect).
+        if (this.#socket) this.#drop(this.#socket);
         return;
     }
 

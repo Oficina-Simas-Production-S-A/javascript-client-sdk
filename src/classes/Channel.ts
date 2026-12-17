@@ -808,17 +808,31 @@ export class Channel {
       }
     });
 
-    // Skip request if not needed
-    if (skipRequest) return;
+    const unreads = this.#collection.client.channelUnreads;
+
+    // Skip request if not needed. The caller may still be sending one of its
+    // own (a server ack), so keep the local marker for a while all the same.
+    if (skipRequest) {
+      unreads.holdLocal(this.id, Date.now() + 10e3);
+      return;
+    }
+
+    // Until the request settles, a sync must not bring back the old marker.
+    unreads.holdLocal(this.id, Infinity);
 
     /**
      * Send the actual acknowledgement request
      */
     const performAck = (): void => {
       this.#ackLimit = undefined;
-      this.#collection.client.api.put(
-        `/channels/${this.id}/ack/${lastMessageId as ""}`,
-      );
+      // A few seconds past the answer, for crond to write it down.
+      const settle = () => unreads.holdLocal(this.id, Date.now() + 5e3);
+      this.#collection.client.api
+        .put(`/channels/${this.id}/ack/${lastMessageId as ""}`)
+        .then(settle, (error) => {
+          settle();
+          console.error("[unreads] ack failed:", error);
+        });
     };
 
     if (skipRateLimiter) return performAck();
