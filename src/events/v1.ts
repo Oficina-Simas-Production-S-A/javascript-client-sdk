@@ -485,7 +485,8 @@ export async function handleEvent(
         client.messages.updateUnderlyingObject(event.id, {
           ...hydrate(
             "message",
-            { ...event.data, channel: event.channel },
+            // `call_started` reads its start time from the message id
+            { ...event.data, _id: event.id, channel: event.channel },
             client,
             false,
           ),
