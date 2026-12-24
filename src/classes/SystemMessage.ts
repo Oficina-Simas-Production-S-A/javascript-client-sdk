@@ -291,12 +291,25 @@ export class MessagePinnedSystemMessage extends SystemMessage {
 }
 
 /**
+ * `joined` is not in the published `stoat-api` union yet
+ */
+type APICallStarted = APISystemMessage & {
+  type: "call_started";
+} & { joined?: string[] | null };
+
+/**
  * Call Started System Message
  */
 export class CallStartedSystemMessage extends SystemMessage {
   readonly byId: string;
   readonly startedAt: Date;
   readonly finishedAt: Date | null;
+  /**
+   * Users who joined besides the one who called. Undefined while the call is
+   * on, and in messages from before the server kept track of it.
+   */
+  readonly joinedIds: string[] | undefined;
+
   /**
    * Construct System Message
    * @param client Client
@@ -306,9 +319,7 @@ export class CallStartedSystemMessage extends SystemMessage {
   constructor(
     client: Client,
     parent: APIMessage,
-    systemMessage: APISystemMessage & {
-      type: "call_started";
-    },
+    systemMessage: APICallStarted,
   ) {
     super(client, systemMessage.type);
     this.byId = systemMessage.by;
@@ -317,6 +328,7 @@ export class CallStartedSystemMessage extends SystemMessage {
       systemMessage.finished_at != null
         ? new Date(systemMessage.finished_at)
         : null;
+    this.joinedIds = systemMessage.joined ?? undefined;
   }
 
   /**
