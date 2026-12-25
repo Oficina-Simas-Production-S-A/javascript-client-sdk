@@ -38,6 +38,41 @@ export class ChannelUnreadCollection extends ClassCollection<
   }
 
   /**
+   * A message was acknowledged, here or on another device
+   *
+   * Only moves the marker forward: the server echoes our own acks back, and a
+   * late or repeated one must not make a read message unread again. Mentions
+   * newer than the acknowledged message stay.
+   * @param channel Channel
+   * @param messageId Last read message
+   */
+  acknowledge(channel: Channel, messageId: string): void {
+    const unread = this.for(channel);
+    const forward = (unread.lastMessageId ?? "").localeCompare(messageId) < 0;
+    const read = [...unread.messageMentionIds].filter(
+      (id) => id.localeCompare(messageId) <= 0,
+    );
+    if (!forward && !read.length) return;
+
+    batch(() => {
+      if (forward) {
+        this.updateUnderlyingObject(channel.id, "lastMessageId", messageId);
+      }
+
+      for (const id of read) {
+        unread.messageMentionIds.delete(id);
+      }
+    });
+
+    // The server writes this down a moment later: a sync in between must not
+    // bring the old marker back. A request of our own still out holds longer.
+    this.holdLocal(
+      channel.id,
+      Math.max(this.#held.get(channel.id) ?? 0, Date.now() + 10e3),
+    );
+  }
+
+  /**
    * Load unread information from server
    *
    * What comes back replaces whatever is held locally. It has to overwrite,
@@ -48,7 +83,9 @@ export class ChannelUnreadCollection extends ClassCollection<
    * the server just sent, and the whole account would read as unread.
    *
    * The exception is a channel read here whose acknowledgement may still be
-   * on its way ({@link holdLocal}): the local marker is newer than the answer.
+   * on its way ({@link holdLocal}): the local marker is newer than the answer
+   * and stays. Mentions past that marker are still taken from the answer, as
+   * they may have arrived while we were offline.
    */
   async sync(): Promise<void> {
     clearTimeout(this.#retry);
@@ -63,8 +100,20 @@ export class ChannelUnreadCollection extends ClassCollection<
 
       for (const unread of unreads) {
         fromServer.add(unread._id.channel);
-        if (held(unread._id.channel)) continue;
-        this.overwrite(unread);
+        const local = held(unread._id.channel)
+          ? this.get(unread._id.channel)
+          : undefined;
+
+        if (!local) {
+          this.overwrite(unread);
+          continue;
+        }
+
+        for (const id of unread.mentions ?? []) {
+          if (id.localeCompare(local.lastMessageId ?? "") > 0) {
+            local.messageMentionIds.add(id);
+          }
+        }
       }
 
       // A channel the server holds no record for has never been read, so any
