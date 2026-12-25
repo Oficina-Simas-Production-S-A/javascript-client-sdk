@@ -33,6 +33,8 @@ export abstract class ChannelInvite {
     switch (invite.type) {
       case "Server":
         return new ServerInvite(client, invite);
+      case "Group":
+        return new GroupInvite(client, invite);
       default:
         return new UnknownInvite(client);
     }
@@ -83,6 +85,49 @@ export class ServerInvite extends ChannelInvite {
 
   /**
    * Channel this invite points to
+   */
+  get channel(): Channel | undefined {
+    return this.client!.channels.get(this.channelId);
+  }
+
+  /**
+   * Delete the invite
+   */
+  async delete(): Promise<void> {
+    await this.client!.api.delete(`/invites/${this.id}`);
+  }
+}
+
+/**
+ * Group Invite
+ */
+export class GroupInvite extends ChannelInvite {
+  readonly id: string;
+  readonly creatorId: string;
+  readonly channelId: string;
+
+  /**
+   * Construct Group Invite
+   * @param client Client
+   * @param invite Invite
+   */
+  constructor(client: Client, invite: Invite & { type: "Group" }) {
+    super(client, "Group");
+
+    this.id = invite._id;
+    this.creatorId = invite.creator;
+    this.channelId = invite.channel;
+  }
+
+  /**
+   * Creator of the invite
+   */
+  get creator(): User | undefined {
+    return this.client!.users.get(this.creatorId);
+  }
+
+  /**
+   * Group this invite points to
    */
   get channel(): Channel | undefined {
     return this.client!.channels.get(this.channelId);

@@ -1,10 +1,11 @@
 import { batch } from "solid-js";
 
-import type { Invite, InviteResponse } from "stoat-api";
+import type { File as APIFile, Invite, InviteResponse } from "stoat-api";
 
 import type { Client } from "../Client.js";
 import type { ServerFlags } from "../hydration/server.js";
 
+import type { Channel } from "./Channel.js";
 import { File } from "./File.js";
 import type { Server } from "./Server.js";
 
@@ -35,6 +36,8 @@ export abstract class PublicChannelInvite {
     switch (invite.type) {
       case "Server":
         return new ServerPublicInvite(client, invite);
+      case "Group":
+        return new GroupPublicInvite(client, invite);
       default:
         return new UnknownPublicInvite(client);
     }
@@ -120,6 +123,87 @@ export class ServerPublicInvite extends PublicChannelInvite {
         return this.client!.servers.getOrCreate(
           invite.server._id,
           invite.server,
+          true,
+        );
+      });
+    } else {
+      throw "unreachable";
+    }
+  }
+}
+
+/**
+ * Group invite as sent by the API. The photo and the member count are newer than
+ * the published `stoat-api` types, and older servers do not send them.
+ */
+type GroupInviteResponse = InviteResponse & {
+  type: "Group";
+  channel_icon?: APIFile;
+  member_count?: number;
+};
+
+/**
+ * Public Group Invite
+ */
+export class GroupPublicInvite extends PublicChannelInvite {
+  readonly code: string;
+  readonly userName: string;
+  readonly userAvatar?: File;
+
+  readonly channelId: string;
+  readonly channelName: string;
+  readonly channelDescription?: string;
+  readonly channelIcon?: File;
+  readonly memberCount?: number;
+
+  /**
+   * Construct Group Invite
+   * @param client Client
+   * @param invite Invite
+   */
+  constructor(client: Client, invite: GroupInviteResponse) {
+    super(client, "Group");
+
+    this.code = invite.code;
+    this.userName = invite.user_name;
+    this.userAvatar = invite.user_avatar
+      ? new File(client, invite.user_avatar)
+      : undefined;
+
+    this.channelId = invite.channel_id;
+    this.channelName = invite.channel_name;
+    this.channelDescription = invite.channel_description!;
+    this.channelIcon = invite.channel_icon
+      ? new File(client, invite.channel_icon)
+      : undefined;
+    this.memberCount = invite.member_count;
+  }
+
+  /**
+   * Group (if it exists in cache, meaning we are already in it)
+   */
+  get channel(): Channel | undefined {
+    return this.client!.channels.get(this.channelId);
+  }
+
+  /**
+   * Join the group
+   */
+  async join(): Promise<Channel> {
+    const existing = this.channel;
+    if (existing) return existing;
+
+    const invite = await this.client!.api.post(`/invites/${this.code as ""}`);
+
+    if (invite.type === "Group") {
+      return batch(() => {
+        for (const user of invite.users) {
+          this.client!.users.getOrCreate(user._id, user);
+        }
+
+        return this.client!.channels.getOrCreate(
+          invite.channel._id,
+          invite.channel,
           true,
         );
       });

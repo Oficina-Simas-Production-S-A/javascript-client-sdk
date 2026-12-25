@@ -835,9 +835,11 @@ export class Channel {
         });
     };
 
+    // A pending ack is older than this one: left to run, it would go out later
+    // and undo a "mark as unread", on the server and on screen.
+    clearTimeout(this.#ackTimeout);
     if (skipRateLimiter) return performAck();
 
-    clearTimeout(this.#ackTimeout);
     if (this.#ackLimit && +new Date() > this.#ackLimit) {
       performAck();
     }

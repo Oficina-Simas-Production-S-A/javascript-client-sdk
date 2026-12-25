@@ -9,6 +9,7 @@ import type {
   Error,
   FieldsChannel,
   FieldsMember,
+  FieldsRole,
   FieldsServer,
   FieldsUser,
   Member,
@@ -149,6 +150,7 @@ type ServerMessage =
       id: string;
       role_id: string;
       data: Partial<Role>;
+      clear?: FieldsRole[];
     }
   | { type: "ServerRoleRanksUpdate"; id: string; ranks: string[] }
   | { type: "ServerRoleDelete"; id: string; role_id: string }
@@ -638,6 +640,9 @@ export async function handleEvent(
               case "Icon":
                 changes["icon"] = undefined;
                 break;
+              case "Slowmode":
+                changes["slowmode"] = 0;
+                break;
             }
           }
         }
@@ -736,6 +741,7 @@ export async function handleEvent(
     case "ChannelAck": {
       const channel = client.channels.getOrPartial(event.id);
       if (channel) {
+        client.channelUnreads.acknowledge(channel, event.message_id);
         client.emit("channelAcknowledged", channel, event.message_id);
       }
       break;
@@ -812,12 +818,22 @@ export async function handleEvent(
       const server = client.servers.getOrPartial(event.id);
       if (server) {
         const role = server.roles.get(event.role_id) ?? {};
+        const changes: Record<string, unknown> = { ...role, ...event.data };
+
+        for (const remove of event.clear ?? []) {
+          switch (remove) {
+            case "Colour":
+              changes["colour"] = undefined;
+              break;
+            case "Icon":
+              changes["icon"] = undefined;
+              break;
+          }
+        }
+
         server.roles.set(
           event.role_id,
-          new ServerRole(client, server.id, event.role_id, {
-            ...role,
-            ...event.data,
-          } as never),
+          new ServerRole(client, server.id, event.role_id, changes as never),
         );
 
         client.emit("serverRoleUpdate", server, event.role_id, role as never);
