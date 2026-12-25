@@ -985,6 +985,9 @@ export async function handleEvent(
               case "Pronouns":
                 changes["pronouns"] = undefined;
                 break;
+              case "DisplayName":
+                changes["displayName"] = undefined;
+                break;
             }
           }
         }
