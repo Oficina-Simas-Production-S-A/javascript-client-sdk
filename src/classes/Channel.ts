@@ -85,7 +85,7 @@ export class Channel {
    * Whether this object exists
    */
   get $exists(): boolean {
-    return !!this.#collection.getUnderlyingObject(this.id).id;
+    return this.#collection.has(this.id);
   }
 
   /**
@@ -541,7 +541,10 @@ export class Channel {
       return;
     }
 
-    this.#collection.delete(this.id);
+    // The event may have come first, and we may even be back in the group
+    if (this.#collection.get(this.id) === this) {
+      this.#collection.delete(this.id);
+    }
   }
 
   /**

@@ -354,6 +354,15 @@ export async function handleEvent(
         }
 
         if (event.channels) {
+          // Ready is the whole truth: a group NOT listed was left while the
+          // socket was down, and nobody will tell us again
+          const listed = new Set(event.channels.map(({ _id }) => _id));
+          for (const channel of client.channels.toList()) {
+            if (channel.type === "Group" && !listed.has(channel.id)) {
+              client.channels.delete(channel.id);
+            }
+          }
+
           for (const channel of event.channels) {
             client.channels.getOrCreate(channel._id, channel);
           }
@@ -678,6 +687,12 @@ export async function handleEvent(
       break;
     }
     case "ChannelGroupLeave": {
+      // Leaving the group ourselves, on any device, or being removed from it
+      if (event.user === client.user?.id) {
+        handleEvent(client, { type: "ChannelDelete", id: event.id }, setReady);
+        return;
+      }
+
       const channel = client.channels.getOrPartial(event.id);
       if (channel) {
         if (channel.recipientIds.has(event.user)) {

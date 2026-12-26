@@ -1,3 +1,5 @@
+import { batch } from "solid-js";
+
 import type { Channel as APIChannel } from "stoat-api";
 
 import { Channel } from "../classes/Channel.js";
@@ -15,10 +17,15 @@ export class ChannelCollection extends ClassCollection<
 > {
   /**
    * Delete an object
+   *
+   * A group can go away at any moment, by someone else's hand, while a dialog
+   * or a list is still showing it: those keep reading what it was.
    * @param id Id
    */
   override delete(id: string): void {
     const channel = this.get(id);
+    if (channel?.type === "Group") return this.release(id);
+
     channel?.server?.channelIds.delete(id);
     super.delete(id);
   }
@@ -46,7 +53,11 @@ export class ChannelCollection extends ClassCollection<
       return this.get(id)!;
     } else {
       const instance = new Channel(this, id);
-      this.create(id, "channel", instance, this.client, data);
+      batch(() => {
+        // Back in a group we had left: nothing from before may stay (see `delete`)
+        this.updateUnderlyingObject(id, undefined as never);
+        this.create(id, "channel", instance, this.client, data);
+      });
       if (isNew) this.client.emit("channelCreate", instance);
       return instance;
     }
