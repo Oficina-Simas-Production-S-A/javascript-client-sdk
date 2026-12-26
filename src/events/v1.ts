@@ -1029,21 +1029,22 @@ export async function handleEvent(
       break;
     }
     case "UserRelationship": {
-      // Live UserUpdate events are dropped for unknown users (see UserUpdate
-      // below), so make sure this user exists in the cache before delegating.
-      client.users.getOrCreate(event.user._id, event.user);
+      // The person may be new to us
+      const user = client.users.getOrCreate(event.user._id, event.user);
+      const previousUser = {
+        ...client.users.getUnderlyingObject(event.user._id),
+      };
 
-      handleEvent(
-        client,
-        {
-          type: "UserUpdate",
-          id: event.user._id,
-          data: {
-            relationship: event.user.relationship!,
-          },
-        },
-        setReady,
-      );
+      // They come whole, seen from the new relationship: nothing about them
+      // reached us during a block, and what is left out they no longer have
+      client.users.updateUnderlyingObject(event.user._id, {
+        displayName: undefined,
+        avatar: undefined,
+        pronouns: undefined,
+        status: undefined,
+        ...hydrate("user", event.user, client, false),
+      });
+      client.emit("userUpdate", user, previousUser);
       break;
     }
     case "UserPresence": {
