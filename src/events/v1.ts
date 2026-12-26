@@ -312,11 +312,13 @@ type ReadyData = {
  * @param client Client
  * @param event Event
  * @param setReady Signal state change
+ * @param groupsBefore Groups the client had when this socket started to connect
  */
 export async function handleEvent(
   client: Client,
   event: ServerMessage,
   setReady: Setter<boolean>,
+  groupsBefore: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   if (client.options.debug) {
     console.debug("[S->C]", event);
@@ -325,7 +327,7 @@ export async function handleEvent(
   switch (event.type) {
     case "Bulk": {
       for (const item of event.v) {
-        handleEvent(client, item, setReady);
+        handleEvent(client, item, setReady, groupsBefore);
       }
       break;
     }
@@ -354,12 +356,14 @@ export async function handleEvent(
         }
 
         if (event.channels) {
-          // Ready is the whole truth: a group NOT listed was left while the
-          // socket was down, and nobody will tell us again
+          // A group we had and Ready does NOT list was left while the socket was
+          // down, and nobody will tell us again. Only the ones we already had:
+          // Ready is a picture from when the socket opened, and on a slow
+          // network the user may have joined or created a group since then
           const listed = new Set(event.channels.map(({ _id }) => _id));
-          for (const channel of client.channels.toList()) {
-            if (channel.type === "Group" && !listed.has(channel.id)) {
-              client.channels.delete(channel.id);
+          for (const id of groupsBefore) {
+            if (!listed.has(id) && client.channels.has(id)) {
+              client.channels.delete(id);
             }
           }
 

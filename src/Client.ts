@@ -1,5 +1,5 @@
 import type { Accessor, Setter } from "solid-js";
-import { batch, createSignal } from "solid-js";
+import { batch, createSignal, untrack } from "solid-js";
 
 import { AsyncEventEmitter } from "@vladfrangu/async_event_emitter";
 import { API } from "stoat-api";
@@ -226,6 +226,8 @@ export class Client extends AsyncEventEmitter<Events> {
   readonly connectionFailureCount: Accessor<number>;
   #setConnectionFailureCount: Setter<number>;
   #reconnectTimeout: number | undefined;
+  /** Groups we had when the current socket started to connect; see Ready */
+  #groupsBefore: ReadonlySet<string> = new Set();
 
   /**
    * Create Stoat.js Client
@@ -333,7 +335,7 @@ export class Client extends AsyncEventEmitter<Events> {
     });
 
     this.events.on("event", (event) =>
-      handleEvent(this, event, this.#setReady),
+      handleEvent(this, event, this.#setReady, this.#groupsBefore),
     );
   }
 
@@ -360,6 +362,11 @@ export class Client extends AsyncEventEmitter<Events> {
     clearTimeout(this.#reconnectTimeout);
     this.events.disconnect();
     this.#setReady(false);
+    this.#groupsBefore = new Set(
+      untrack(() => this.channels.toList())
+        .filter((channel) => channel.type === "Group")
+        .map((channel) => channel.id),
+    );
     this.events.connect(
       this.configuration?.ws ?? "wss://stoat.chat/events",
       typeof this.#session === "string" ? this.#session : this.#session!.token,
