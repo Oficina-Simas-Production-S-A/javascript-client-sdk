@@ -16,7 +16,7 @@ To use this module, you must be using at least:
 ```javascript
 import { Client } from "stoat.js";
 
-let client = new Client();
+let client = new Client({ baseURL: "https://chat.example.com/api" });
 
 client.on("ready", async () =>
   console.info(`Logged in as ${client.user.username}!`),
@@ -36,7 +36,7 @@ client.loginBot("..");
 All objects have reactivity built-in and can be dropped straight into any Solid.js project.
 
 ```tsx
-const client = new Client();
+const client = new Client({ baseURL: "https://chat.example.com/api" });
 // initialise the client
 
 function MyApp() {
