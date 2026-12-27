@@ -26,6 +26,7 @@ import { MessageEmbed } from "../classes/MessageEmbed.js";
 import { ServerRole } from "../classes/ServerRole.js";
 import { VoiceParticipant } from "../classes/VoiceParticipant.js";
 import { hydrate } from "../hydration/index.js";
+import type { APIChannelReceipts, APIReceipt } from "../lib/receipts.js";
 import type { APISound } from "../lib/soundboard.js";
 import type { APISticker } from "../lib/stickers.js";
 
@@ -121,6 +122,7 @@ type ServerMessage =
   | { type: "ChannelStartTyping"; id: string; user: string }
   | { type: "ChannelStopTyping"; id: string; user: string }
   | { type: "ChannelAck"; id: string; user: string; message_id: string }
+  | ({ type: "ChannelReceipt"; id: string } & APIReceipt)
   | {
       type: "ServerCreate";
       id: string;
@@ -303,6 +305,7 @@ type ReadyData = {
 
   user_settings: Record<string, unknown>;
   channel_unreads: ChannelUnread[];
+  channel_receipts?: APIChannelReceipts[];
 
   policy_changes: PolicyChange[];
 };
@@ -326,9 +329,13 @@ export async function handleEvent(
 
   switch (event.type) {
     case "Bulk": {
-      for (const item of event.v) {
-        handleEvent(client, item, setReady, groupsBefore);
-      }
+      // Together, or the screen is redone for each one of them: the receipts of
+      // a large group froze the page
+      batch(() => {
+        for (const item of event.v) {
+          handleEvent(client, item, setReady, groupsBefore);
+        }
+      });
       break;
     }
     case "Ready": {
@@ -399,6 +406,17 @@ export async function handleEvent(
             }
           }
         }
+        if (event.channel_receipts) {
+          // Also the whole truth: someone may have turned theirs off
+          const receipts = new Map(
+            event.channel_receipts.map((entry) => [entry.id, entry.receipts]),
+          );
+          client.channels.forEach((channel) => {
+            if (channel.receipts.size) channel.receipts.clear();
+            channel.updateReceipts(receipts.get(channel.id) ?? []);
+          });
+        }
+
         if (event.emojis) {
           for (const emoji of event.emojis) {
             client.emojis.getOrCreate(emoji._id, emoji);
@@ -486,6 +504,17 @@ export async function handleEvent(
             );
           }
         });
+      } else if (event.system?.type !== "call_started") {
+        // Already here, as the answer to our own request may come first: the
+        // channel still has to learn that this is its last message
+        const channel = client.channels.get(event.channel);
+        if (channel && (channel.lastMessageId ?? "") < event._id) {
+          client.channels.updateUnderlyingObject(
+            channel.id,
+            "lastMessageId",
+            event._id,
+          );
+        }
       }
       break;
     }
@@ -763,6 +792,10 @@ export async function handleEvent(
         client.channelUnreads.acknowledge(channel, event.message_id);
         client.emit("channelAcknowledged", channel, event.message_id);
       }
+      break;
+    }
+    case "ChannelReceipt": {
+      client.channels.get(event.id)?.updateReceipts([event]);
       break;
     }
     case "ServerCreate": {

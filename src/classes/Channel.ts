@@ -19,6 +19,12 @@ import { decodeTime, ulid } from "ulid";
 import { ChannelCollection } from "../collections/index.js";
 import { UserSlowmodes } from "../events/v1.js";
 import { hydrate } from "../hydration/index.js";
+import {
+  type APIReceipt,
+  type Receipt,
+  type ReceiptStatus,
+  mergeReceipt,
+} from "../lib/receipts.js";
 import { request } from "../lib/soundboard.js";
 import {
   bitwiseAndEq,
@@ -54,6 +60,13 @@ export class Channel {
   _typingTimers: Record<string, number> = {};
 
   voiceParticipants = new ReactiveMap<string, VoiceParticipant>();
+
+  /**
+   * How far each person got, by user id (direct messages and groups only)
+   *
+   * Whoever is missing has not received anything yet.
+   */
+  receipts = new ReactiveMap<string, Receipt>();
 
   readonly userSlowmode: Accessor<UserSlowmodes | undefined>;
   readonly #setUserSlowmode: Setter<UserSlowmodes | undefined>;
@@ -189,6 +202,104 @@ export class Channel {
     return [
       ...this.#collection.getUnderlyingObject(this.id).recipientIds.values(),
     ].map((id) => this.#collection.client.users.get(id)!);
+  }
+
+  /**
+   * Whether messages here have read and delivery receipts
+   */
+  get hasReceipts(): boolean {
+    return this.type === "DirectMessage" || this.type === "Group";
+  }
+
+  /**
+   * Ids of the people whose receipts count: everyone in the conversation but
+   * ourselves, bots and people blocked on either side
+   */
+  get receiptUserIds(): string[] {
+    if (!this.hasReceipts) return [];
+
+    const client = this.#collection.client;
+    return [...this.recipientIds.values()].filter((id) => {
+      const user = client.users.get(id);
+      return (
+        id !== client.user?.id &&
+        !user?.bot &&
+        user?.relationship !== "Blocked" &&
+        user?.relationship !== "BlockedOther"
+      );
+    });
+  }
+
+  /**
+   * What happened to one of our messages, on the side of one person
+   * @param userId User id
+   * @param messageId Message id
+   * @returns Status, or undefined if they joined after the message
+   */
+  receiptOfUser(userId: string, messageId: string): ReceiptStatus | undefined {
+    const receipt = this.receipts.get(userId);
+    if ((receipt?.since ?? "") > messageId) return undefined;
+
+    if ((receipt?.readId ?? "") >= messageId) {
+      // Whoever turned read receipts off does not see those of others either
+      return this.type === "Group" ||
+        this.#collection.client.options.readReceipts()
+        ? "read"
+        : "delivered";
+    }
+
+    return (receipt?.deliveredId ?? "") >= messageId ? "delivered" : "sent";
+  }
+
+  /**
+   * What happened to one of our messages: "delivered" and "read" only once
+   * they are true for everyone who counts
+   * @param messageId Message id
+   * @returns Status, or undefined if this channel has no receipts
+   */
+  receiptOf(messageId: string): ReceiptStatus | undefined {
+    if (!this.hasReceipts) return undefined;
+
+    const statuses = this.receiptUserIds
+      .map((id) => this.receiptOfUser(id, messageId))
+      .filter((status) => status);
+
+    if (!statuses.length || statuses.includes("sent")) return "sent";
+    return statuses.includes("delivered") ? "delivered" : "read";
+  }
+
+  /**
+   * Take in news about receipts, never moving a marker back
+   * @param receipts Receipts from the server
+   */
+  updateReceipts(receipts: APIReceipt[]): void {
+    batch(() => {
+      for (const receipt of receipts) {
+        this.receipts.set(
+          receipt.user,
+          mergeReceipt(this.receipts.get(receipt.user), receipt),
+        );
+      }
+    });
+  }
+
+  /**
+   * Fetch the receipts of this channel
+   *
+   * Failing is harmless: what came in Ready and in events stays, and an API
+   * that does not have the route yet answers 404.
+   */
+  async fetchReceipts(): Promise<void> {
+    if (!this.hasReceipts) return;
+
+    await request<APIReceipt[]>(
+      this.#collection.client,
+      "GET",
+      `/channels/${this.id}/receipts`,
+    ).then(
+      (receipts) => this.updateReceipts(receipts),
+      () => {},
+    );
   }
 
   /**
@@ -767,6 +878,7 @@ export class Channel {
 
   #ackTimeout?: number;
   #ackLimit?: number;
+  #ackedAt = 0;
   #manuallyMarked?: boolean;
 
   /**
@@ -828,6 +940,7 @@ export class Channel {
      */
     const performAck = (): void => {
       this.#ackLimit = undefined;
+      this.#ackedAt = Date.now();
       // A few seconds past the answer, for crond to write it down.
       const settle = () => unreads.holdLocal(this.id, Date.now() + 5e3);
       this.#collection.client.api
@@ -842,6 +955,11 @@ export class Channel {
     // and undo a "mark as unread", on the server and on screen.
     clearTimeout(this.#ackTimeout);
     if (skipRateLimiter) return performAck();
+
+    // Whoever wrote is waiting to see it was read: do not hold the first one
+    if (this.hasReceipts && Date.now() - this.#ackedAt >= 1500) {
+      return performAck();
+    }
 
     if (this.#ackLimit && +new Date() > this.#ackLimit) {
       performAck();

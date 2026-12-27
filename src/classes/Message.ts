@@ -12,6 +12,7 @@ import { decodeTime } from "ulid";
 import type { Client } from "../Client.js";
 import type { MessageCollection } from "../collections/MessageCollection.js";
 import { MessageFlags } from "../hydration/message.js";
+import type { ReceiptStatus } from "../lib/receipts.js";
 
 import type { Channel } from "./Channel.js";
 import { File } from "./File.js";
@@ -121,6 +122,49 @@ export class Message {
     return this.#collection.client.users.get(
       this.#collection.getUnderlyingObject(this.id).authorId!,
     );
+  }
+
+  /**
+   * What happened to this message, if it is ours and was sent in a direct
+   * message or group
+   */
+  get receipt(): ReceiptStatus | undefined {
+    if (
+      !this.authorId ||
+      this.authorId !== this.#collection.client.user?.id ||
+      this.webhook
+    ) {
+      return undefined;
+    }
+
+    return this.channel?.receiptOf(this.id);
+  }
+
+  /**
+   * People who read this message
+   */
+  get readBy(): User[] {
+    return this.#receiptUsers("read");
+  }
+
+  /**
+   * People who received this message and did not read it yet
+   */
+  get deliveredTo(): User[] {
+    return this.#receiptUsers("delivered");
+  }
+
+  /**
+   * People for whom our message has a certain status
+   */
+  #receiptUsers(status: ReceiptStatus): User[] {
+    const channel = this.channel;
+    if (!channel || !this.receipt) return [];
+
+    return channel.receiptUserIds
+      .filter((id) => channel.receiptOfUser(id, this.id) === status)
+      .map((id) => this.#collection.client.users.get(id))
+      .filter((user) => !!user);
   }
 
   /**

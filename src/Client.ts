@@ -189,6 +189,15 @@ export type ClientOptions = Partial<EventClientOptions> & {
    * @default false
    */
   channelExclusiveMuted(channel: Channel): boolean;
+
+  /**
+   * Whether we take part in read receipts of direct messages
+   *
+   * The server withholds them when turned off; this covers what came before.
+   * @return Whether read receipts are on
+   * @default true
+   */
+  readReceipts(): boolean;
 };
 
 /**
@@ -276,6 +285,14 @@ export class Client extends AsyncEventEmitter<Events> {
        */
       channelExclusiveMuted() {
         return false;
+      },
+      /**
+       * Whether we take part in read receipts of direct messages
+       * @return Whether read receipts are on
+       * @default true
+       */
+      readReceipts() {
+        return true;
       },
       ...options,
     };
