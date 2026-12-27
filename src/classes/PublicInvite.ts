@@ -193,7 +193,14 @@ export class GroupPublicInvite extends PublicChannelInvite {
     const existing = this.channel;
     if (existing) return existing;
 
-    const invite = await this.client!.api.post(`/invites/${this.code as ""}`);
+    let invite;
+    try {
+      invite = await this.client!.api.post(`/invites/${this.code as ""}`);
+    } catch (error) {
+      // We got in meanwhile, from another device or another copy of the invite
+      if (this.channel) return this.channel;
+      throw error;
+    }
 
     if (invite.type === "Group") {
       return batch(() => {

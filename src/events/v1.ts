@@ -312,11 +312,13 @@ type ReadyData = {
  * @param client Client
  * @param event Event
  * @param setReady Signal state change
+ * @param groupsBefore Groups the client had when this socket started to connect
  */
 export async function handleEvent(
   client: Client,
   event: ServerMessage,
   setReady: Setter<boolean>,
+  groupsBefore: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   if (client.options.debug) {
     console.debug("[S->C]", event);
@@ -325,7 +327,7 @@ export async function handleEvent(
   switch (event.type) {
     case "Bulk": {
       for (const item of event.v) {
-        handleEvent(client, item, setReady);
+        handleEvent(client, item, setReady, groupsBefore);
       }
       break;
     }
@@ -354,6 +356,17 @@ export async function handleEvent(
         }
 
         if (event.channels) {
+          // A group we had and Ready does NOT list was left while the socket was
+          // down, and nobody will tell us again. Only the ones we already had:
+          // Ready is a picture from when the socket opened, and on a slow
+          // network the user may have joined or created a group since then
+          const listed = new Set(event.channels.map(({ _id }) => _id));
+          for (const id of groupsBefore) {
+            if (!listed.has(id) && client.channels.has(id)) {
+              client.channels.delete(id);
+            }
+          }
+
           for (const channel of event.channels) {
             client.channels.getOrCreate(channel._id, channel);
           }
@@ -678,6 +691,12 @@ export async function handleEvent(
       break;
     }
     case "ChannelGroupLeave": {
+      // Leaving the group ourselves, on any device, or being removed from it
+      if (event.user === client.user?.id) {
+        handleEvent(client, { type: "ChannelDelete", id: event.id }, setReady);
+        return;
+      }
+
       const channel = client.channels.getOrPartial(event.id);
       if (channel) {
         if (channel.recipientIds.has(event.user)) {
@@ -1014,21 +1033,22 @@ export async function handleEvent(
       break;
     }
     case "UserRelationship": {
-      // Live UserUpdate events are dropped for unknown users (see UserUpdate
-      // below), so make sure this user exists in the cache before delegating.
-      client.users.getOrCreate(event.user._id, event.user);
+      // The person may be new to us
+      const user = client.users.getOrCreate(event.user._id, event.user);
+      const previousUser = {
+        ...client.users.getUnderlyingObject(event.user._id),
+      };
 
-      handleEvent(
-        client,
-        {
-          type: "UserUpdate",
-          id: event.user._id,
-          data: {
-            relationship: event.user.relationship!,
-          },
-        },
-        setReady,
-      );
+      // They come whole, seen from the new relationship: nothing about them
+      // reached us during a block, and what is left out they no longer have
+      client.users.updateUnderlyingObject(event.user._id, {
+        displayName: undefined,
+        avatar: undefined,
+        pronouns: undefined,
+        status: undefined,
+        ...hydrate("user", event.user, client, false),
+      });
+      client.emit("userUpdate", user, previousUser);
       break;
     }
     case "UserPresence": {

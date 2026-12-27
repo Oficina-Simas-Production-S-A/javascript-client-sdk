@@ -157,6 +157,15 @@ export abstract class StoreCollection<T, V> extends Collection<T> {
   }
 
   /**
+   * Take an object out of the collection, leaving its data for whoever still
+   * holds it
+   * @param id Id
+   */
+  protected release(id: string): void {
+    this.#objects.delete(id);
+  }
+
+  /**
    * Create a new instance of an object
    * @param id Id
    * @param type Type

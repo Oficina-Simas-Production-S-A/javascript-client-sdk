@@ -107,6 +107,9 @@ export class EventClient<
    */
   #teardown: (() => void) | undefined;
 
+  /** The attempt still waiting to know where to connect, if any */
+  #waiting: symbol | undefined;
+
   /** Pong timeout of the current connection, cleared by a Pong */
   #pongTimeoutReference: number | undefined;
 
@@ -159,14 +162,46 @@ export class EventClient<
 
   /**
    * Connect to the websocket service.
+   *
+   * The URI may still be on its way (the server's configuration, being read
+   * again): the attempt waits for it, for as long as a socket would have to
+   * open. Without it the attempt ends as Disconnected, like any other failure,
+   * and nothing was sent anywhere.
    * @param uri WebSocket URI
    * @param token Authentication token
    */
-  connect(uri: string, token: string): void {
+  connect(uri: string | Promise<string>, token: string): void {
     this.disconnect();
     this.#lastError = undefined;
     this.setState(ConnectionState.Connecting);
 
+    if (typeof uri === "string") return this.#open(uri, token);
+
+    const waiting = (this.#waiting = Symbol("waiting for the URI"));
+    const settle = (then: () => void) => {
+      clearTimeout(timeout);
+      if (this.#waiting !== waiting) return;
+      this.#waiting = undefined;
+      then();
+    };
+    const fail = (error: unknown) =>
+      settle(() => {
+        this.#lastError = { type: "socket", data: error };
+        this.setState(ConnectionState.Disconnected);
+      });
+    const timeout = setTimeout(
+      () => fail(new Error("Timed out waiting for the events address")),
+      this.options.connectTimeout * 1e3,
+    );
+    uri.then((uri) => settle(() => this.#open(uri, token)), fail);
+  }
+
+  /**
+   * Open the socket
+   * @param uri WebSocket URI
+   * @param token Authentication token
+   */
+  #open(uri: string, token: string): void {
     const url = new URL(uri);
     url.searchParams.set("version", this.#protocolVersion.toString());
     url.searchParams.set("format", this.#transportFormat);
@@ -272,11 +307,12 @@ export class EventClient<
    */
   disconnect(): void {
     const socket = this.#socket;
-    if (!socket) return;
+    if (!socket && !this.#waiting) return;
+    this.#waiting = undefined;
     this.#teardown?.();
     this.#teardown = undefined;
     this.#socket = undefined;
-    socket.close();
+    socket?.close();
     this.#setStateSetter(ConnectionState.Disconnected);
   }
 

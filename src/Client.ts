@@ -1,5 +1,5 @@
 import type { Accessor, Setter } from "solid-js";
-import { batch, createSignal } from "solid-js";
+import { batch, createSignal, untrack } from "solid-js";
 
 import { AsyncEventEmitter } from "@vladfrangu/async_event_emitter";
 import { API } from "stoat-api";
@@ -130,7 +130,8 @@ export type Events = {
  */
 export type ClientOptions = Partial<EventClientOptions> & {
   /**
-   * Base URL of the API server
+   * Base URL of the API server. Has no default: the session goes to whoever
+   * is here, so it has to be the server the caller chose.
    */
   baseURL: string;
 
@@ -214,6 +215,7 @@ export class Client extends AsyncEventEmitter<Events> {
 
   readonly configuration: RevoltConfig | undefined;
   #configLock?: Promise<void>;
+  #preConfig?: (config: RevoltConfig) => void;
   #session: Session | undefined;
   user: User | undefined;
 
@@ -226,16 +228,25 @@ export class Client extends AsyncEventEmitter<Events> {
   readonly connectionFailureCount: Accessor<number>;
   #setConnectionFailureCount: Setter<number>;
   #reconnectTimeout: number | undefined;
+  /** Groups we had when the current socket started to connect; see Ready */
+  #groupsBefore: ReadonlySet<string> = new Set();
 
   /**
    * Create Stoat.js Client
+   * @param options Options; `baseURL` is required
    * @param configuration Deprecated - Please use `Client.initConfig` if you need to override config.
    */
-  constructor(options?: Partial<ClientOptions>, configuration?: RevoltConfig) {
+  constructor(
+    options: Partial<ClientOptions> & Pick<ClientOptions, "baseURL">,
+    configuration?: RevoltConfig,
+  ) {
     super();
 
+    if (!options?.baseURL) {
+      throw new Error("Client needs the baseURL of the API server");
+    }
+
     this.options = {
-      baseURL: "https://stoat.chat/api",
       partials: false,
       eagerFetching: true,
       syncUnreads: false,
@@ -333,7 +344,7 @@ export class Client extends AsyncEventEmitter<Events> {
     });
 
     this.events.on("event", (event) =>
-      handleEvent(this, event, this.#setReady),
+      handleEvent(this, event, this.#setReady, this.#groupsBefore),
     );
   }
 
@@ -354,16 +365,35 @@ export class Client extends AsyncEventEmitter<Events> {
   }
 
   /**
-   * Connect to Revolt
+   * Connect to the events server
+   *
+   * Its address comes from the server's configuration. Without one it is read
+   * now, and the attempt fails if it doesn't come: the session never goes to
+   * an address the server didn't give.
    */
   connect(): void {
     clearTimeout(this.#reconnectTimeout);
     this.events.disconnect();
     this.#setReady(false);
+    this.#groupsBefore = new Set(
+      untrack(() => this.channels.toList())
+        .filter((channel) => channel.type === "Group")
+        .map((channel) => channel.id),
+    );
     this.events.connect(
-      this.configuration?.ws ?? "wss://stoat.chat/events",
+      this.configuration?.ws || this.#fetchEventsURL(),
       typeof this.#session === "string" ? this.#session : this.#session!.token,
     );
+  }
+
+  /**
+   * Read the configuration again, for the address of the events server
+   */
+  async #fetchEventsURL(): Promise<string> {
+    await this.initConfig();
+    const ws = this.configuration?.ws;
+    if (!ws) throw new Error("The server gave no address for events");
+    return ws;
   }
 
   /**
@@ -378,15 +408,21 @@ export class Client extends AsyncEventEmitter<Events> {
    * ```
    */
   async initConfig(preConfig?: (config: RevoltConfig) => void): Promise<void> {
+    // Kept for when it has to be read again
+    if (preConfig) this.#preConfig = preConfig;
+
     if (!this.#configLock && !this.configuration) {
       //Create promise lock to avoid race condition
       this.#configLock = (async () => {
+        const configuration = (await this.api.get("/")) as RevoltConfig;
+        this.#preConfig?.(configuration);
         //@ts-expect-error readonly override
-        this.configuration = await this.api.get("/");
-        preConfig?.(this.configuration);
+        this.configuration = configuration;
         this.#setConfigured(true);
+      })().finally(() => {
+        // Even on failure, so the next call tries again
         this.#configLock = undefined;
-      })();
+      });
     }
     return this.#configLock;
   }
