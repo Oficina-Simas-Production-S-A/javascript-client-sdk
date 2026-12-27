@@ -329,9 +329,13 @@ export async function handleEvent(
 
   switch (event.type) {
     case "Bulk": {
-      for (const item of event.v) {
-        handleEvent(client, item, setReady, groupsBefore);
-      }
+      // Together, or the screen is redone for each one of them: the receipts of
+      // a large group froze the page
+      batch(() => {
+        for (const item of event.v) {
+          handleEvent(client, item, setReady, groupsBefore);
+        }
+      });
       break;
     }
     case "Ready": {
