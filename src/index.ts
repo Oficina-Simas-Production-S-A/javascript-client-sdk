@@ -19,4 +19,5 @@ export type {
 export { UserBadges, UserFlags } from "./hydration/user.js";
 export * from "./lib/regex.js";
 export * from "./lib/recordings.js";
+export type { Receipt, ReceiptStatus } from "./lib/receipts.js";
 export * from "./permissions/definitions.js";
