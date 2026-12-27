@@ -504,6 +504,17 @@ export async function handleEvent(
             );
           }
         });
+      } else if (event.system?.type !== "call_started") {
+        // Already here, as the answer to our own request may come first: the
+        // channel still has to learn that this is its last message
+        const channel = client.channels.get(event.channel);
+        if (channel && (channel.lastMessageId ?? "") < event._id) {
+          client.channels.updateUnderlyingObject(
+            channel.id,
+            "lastMessageId",
+            event._id,
+          );
+        }
       }
       break;
     }
